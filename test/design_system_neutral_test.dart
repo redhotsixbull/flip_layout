@@ -59,7 +59,8 @@ void main() {
         "import 'package:flutter/src/material/colors.dart';",
         "import 'package:material_ui/material_ui.dart' as m;",
         "import 'stub.dart' if (dart.library.ui) 'package:cupertino_ui/cupertino_ui.dart';",
-        "    if (dart.library.ui) 'package:flutter/material.dart';",
+        "import 'stub.dart'\n    if (dart.library.ui) 'package:flutter/material.dart';",
+        "import\n    'package:material_ui/material_ui.dart';",
       ]) {
         expect(designSystemImports('x', line), hasLength(1), reason: line);
       }
@@ -95,15 +96,24 @@ final _designSystemUri = RegExp(
   r"""['"]package:(?:flutter/(?:material|cupertino)\.dart|flutter/src/(?:material|cupertino)/|material_ui/|cupertino_ui/)""",
 );
 
-/// Lines of [source] that import or export a design-system library. Comment
-/// lines are skipped so that prose about these libraries is not flagged.
-List<String> designSystemImports(String path, String source) => [
-      for (final line in source.split(RegExp(r'\r?\n')))
-        if (!line.trimLeft().startsWith('//') &&
-            RegExp(r'^\s*(?:import|export)\b|^\s*if\s*\(').hasMatch(line) &&
-            _designSystemUri.hasMatch(line))
-          '$path: ${line.trim()}',
-    ];
+/// Import/export directives in [source] that name a design-system library.
+/// Works on whole directives, up to their `;`, so one split across lines —
+/// a long `show` list, a conditional import's `if (…)` on the next line — is
+/// read as one. Comment lines are dropped first so prose about these libraries
+/// is not flagged.
+List<String> designSystemImports(String path, String source) {
+  final code = source
+      .split(RegExp(r'\r?\n'))
+      .where((line) => !line.trimLeft().startsWith('//'))
+      .join('\n');
+  return [
+    for (final directive
+        in RegExp(r'^\s*(?:import|export)\b[^;]*;', multiLine: true)
+            .allMatches(code))
+      if (_designSystemUri.hasMatch(directive.group(0)!))
+        '$path: ${directive.group(0)!.trim().replaceAll(RegExp(r'\s+'), ' ')}',
+  ];
+}
 
 /// The keys declared in pubspec's top-level `dependencies:` block. Reads line
 /// by line rather than with one regex: the block ends at the next top-level
