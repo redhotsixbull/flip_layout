@@ -15,8 +15,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('lib/ imports no design-system library', () {
+    // `flutter/src/material/…` too: a deep import reaches the same library and
+    // would otherwise walk straight past this check.
     final banned = RegExp(
-      r'''^\s*(?:import|export)\s+['"]package:(?:flutter/(?:material|cupertino)\.dart|material_ui/|cupertino_ui/)''',
+      r'''^\s*(?:import|export)\s+['"]package:(?:flutter/(?:material|cupertino)\.dart|flutter/src/(?:material|cupertino)/|material_ui/|cupertino_ui/)''',
       multiLine: true,
     );
 
@@ -43,9 +45,11 @@ void main() {
 
   test('pubspec.yaml does not make a design system a runtime dependency', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
-    final runtime = RegExp(r'^dependencies:\n((?:[ \t]+.*\n|\n)*)', multiLine: true)
-        .firstMatch(pubspec)
-        ?.group(1);
+    // `\r?\n`: the check must not fail on a CRLF checkout.
+    final runtime =
+        RegExp(r'^dependencies:\r?\n((?:[ \t]+.*\r?\n|\r?\n)*)', multiLine: true)
+            .firstMatch(pubspec)
+            ?.group(1);
     expect(runtime, isNotNull, reason: 'pubspec.yaml has a dependencies block');
     expect(
       runtime,

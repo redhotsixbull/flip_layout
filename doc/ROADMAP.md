@@ -40,13 +40,11 @@
 - **`docs_freshness_test.dart` + `readme_snippets_test.dart`** fail the suite if
   the docs drift from the code ✅
 
-## v0.3.0 — Design-system neutral (shipped)
-
-- **`lib/` depends on `package:flutter/widgets.dart` only** ✅ — the
-  shared-element flight carries its holder's inherited themes instead of
-  wrapping the copy in a `Material`.
-
 ## Next
+
+- **Cheaper shared-element tracking** — holders are measured once each per
+  frame. Measure only when something could have moved (scroll / transform
+  notifications), and not at all while the scope's route is covered.
 
 - **Stop exporting `SharedElementController`** — it's the machinery behind
   `MotionSharedScope`, reachable only through a private lookup, and is public

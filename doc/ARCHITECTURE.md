@@ -96,7 +96,10 @@ size changes. FLIP is at its best for **position** animation.
 - **`MotionSharedScope` / `MotionSharedId`** — within-page shared elements. A
   per-scope controller tracks each id's holders and global rect — re-measured
   in a post-frame callback after *every* frame while anything is registered,
-  because a holder moves without rebuilding whenever it is scrolled; on a genuine
+  because a holder moves without rebuilding whenever it is scrolled (cost: one
+  `localToGlobal` per registered holder per frame the app produces, nothing
+  while it is idle — fine for what a lazy grid keeps mounted, a reason not to
+  mount hundreds of shared ids at once); on a genuine
   hand-off (a *different*, newer element takes the id) it flies an overlay copy
   from the old rect to the new one and hides the non-active holder. The active
   holder is chosen by **birth order**, not registration order, so lazy slivers

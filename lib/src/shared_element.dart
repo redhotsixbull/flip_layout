@@ -77,7 +77,10 @@ class _MotionSharedScopeState extends State<MotionSharedScope>
     super.initState();
     _controller = SharedElementController(
       vsync: this,
-      overlayOf: () => Overlay.of(context),
+      // `maybeOf`: a scope placed above every Overlay (in `WidgetsApp.builder`,
+      // say) has nowhere to fly a copy, and that is a skipped flight, not an
+      // error.
+      overlayOf: () => Overlay.maybeOf(context),
       duration: widget.duration,
       curve: widget.curve,
       flightShuttleBuilder: widget.flightShuttleBuilder,
@@ -186,7 +189,25 @@ class SharedElementController extends ChangeNotifier {
   Set<Object> _seenLastProcess = {};
   bool _scheduled = false;
 
+  // Set when an id loses its last holder; the next [_process] then drops what
+  // it remembers about ids nobody holds.
+  bool _needsPrune = false;
+
+  // One entry per flight in the air: a callback that ends it (idempotent).
+  final Set<VoidCallback> _flights = {};
+
   bool isFlying(Object id) => _flying.contains(id);
+
+  /// How many ids the controller is currently remembering anything about.
+  /// Exposed so tests can check that it follows what is mounted rather than
+  /// everything ever registered.
+  @visibleForTesting
+  int get debugTrackedIdCount => {
+        ..._lastRect.keys,
+        ..._lastHolder.keys,
+        ..._lastChild.keys,
+        ..._resolvedHolder.keys,
+      }.length;
 
   _Registration? _activeReg(Object id) {
     final map = _holders[id];
@@ -234,7 +255,10 @@ class SharedElementController extends ChangeNotifier {
     final map = _holders[id];
     if (map != null) {
       map.remove(token);
-      if (map.isEmpty) _holders.remove(id);
+      if (map.isEmpty) {
+        _holders.remove(id);
+        _needsPrune = true;
+      }
     }
     _birth.remove(token);
     // Re-run the diff so this frame's change is recorded.
@@ -248,14 +272,18 @@ class SharedElementController extends ChangeNotifier {
       _scheduled = false;
       if (_disposed) return;
       if (vsync is State && !(vsync as State).mounted) return;
-      _process();
-      // Keep measuring after every frame for as long as anything is
-      // registered. A holder moves without rebuilding all the time — its
-      // scrollable scrolls, an ancestor slides or transforms — and the next
-      // hand-off has to fly from where the element *is*, not from where it
-      // was the last time it happened to build. A post-frame callback does not
-      // request a frame, so this costs nothing while the app is idle.
-      if (_holders.isNotEmpty) _schedule();
+      try {
+        _process();
+      } finally {
+        // Keep measuring after every frame for as long as anything is
+        // registered. A holder moves without rebuilding all the time — its
+        // scrollable scrolls, an ancestor slides or transforms — and the next
+        // hand-off has to fly from where the element *is*, not from where it
+        // was the last time it happened to build. A post-frame callback does
+        // not request a frame, so this costs nothing while the app is idle.
+        // In a `finally` so one failed pass cannot silently end the tracking.
+        if (_holders.isNotEmpty && !_disposed) _schedule();
+      }
     });
   }
 
@@ -266,7 +294,11 @@ class SharedElementController extends ChangeNotifier {
       final reg = _activeReg(id);
       if (reg == null) continue;
       final rect = reg.rectOf();
-      if (rect == null || rect.isEmpty) continue;
+      // Not finite: a holder that is mounted but not painted — kept alive in a
+      // sliver after scrolling away — has a zeroed paint transform, and its
+      // global rect comes back NaN (which `isEmpty` does not catch). It has no
+      // position to fly from or to, so it counts as absent.
+      if (rect == null || !rect.isFinite || rect.isEmpty) continue;
       present.add(id);
 
       // The newest (front) holder is the visible one for this id.
@@ -304,6 +336,19 @@ class SharedElementController extends ChangeNotifier {
       }
     }
     _seenLastProcess = present;
+    if (_needsPrune) {
+      // Forget ids nobody holds any more. What is remembered about an id is
+      // only ever read for a hand-off, and a hand-off needs the id present in
+      // the pass before it — so once an id has no holder left, nothing here can
+      // be used again, and keeping it would pin every recycled tile's State
+      // and child widget for the life of the scope.
+      _needsPrune = false;
+      bool gone(Object id, Object? _) => !_holders.containsKey(id);
+      _lastRect.removeWhere(gone);
+      _lastHolder.removeWhere(gone);
+      _lastChild.removeWhere(gone);
+      _resolvedHolder.removeWhere(gone);
+    }
     // Reveal/hide holders whose active status changed (e.g. source tile hides
     // once the detail takes over the id, and reappears when it closes).
     if (resolvedChanged && !_disposed) notifyListeners();
@@ -363,14 +408,23 @@ class SharedElementController extends ChangeNotifier {
         },
       ),
     );
-    overlay.insert(entry);
-    controller.forward().whenCompleteOrCancel(() {
+    // Ends the flight exactly once — when it lands, or early when the scope is
+    // disposed with it still in the air (see [dispose]).
+    var ended = false;
+    late final VoidCallback end;
+    end = () {
+      if (ended) return;
+      ended = true;
+      _flights.remove(end);
       entry.remove();
       curved.dispose();
       controller.dispose();
       _flying.remove(id);
       if (!_disposed) notifyListeners(); // reveal the real widget
-    });
+    };
+    _flights.add(end);
+    overlay.insert(entry);
+    controller.forward().whenCompleteOrCancel(end);
   }
 
   /// Builds the widget carried in the overlay during a flight: a custom
@@ -402,6 +456,12 @@ class SharedElementController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    // A flight's ticker belongs to the scope's State. Left running, it trips
+    // "disposed with an active Ticker" and its copy lingers in the overlay
+    // until it would have landed — so land every flight now.
+    for (final end in _flights.toList()) {
+      end();
+    }
     super.dispose();
   }
 }

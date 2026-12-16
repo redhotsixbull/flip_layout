@@ -16,6 +16,28 @@ Offset _translateOf(WidgetTester tester, String label) {
   return Offset(t.x, t.y);
 }
 
+/// Keeps its child alive in a lazy sliver (a `PageView` page, a list tile)
+/// after it has been scrolled away — mounted and registered, but not painted.
+class _KeptAlive extends StatefulWidget {
+  const _KeptAlive({required this.child});
+  final Widget child;
+
+  @override
+  State<_KeptAlive> createState() => _KeptAliveState();
+}
+
+class _KeptAliveState extends State<_KeptAlive>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
 void main() {
   testWidgets('LayoutMotion renders its child', (tester) async {
     await tester.pumpWidget(
@@ -1132,6 +1154,225 @@ void main() {
 
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    });
+
+    // A plain source→destination swap, with the scope itself removable and
+    // optionally hoisted above the Navigator (where there is no Overlay).
+    Widget holderSwap({required bool alt}) => Stack(
+          children: [
+            if (!alt)
+              const Positioned(
+                left: 0,
+                top: 0,
+                child: MotionSharedId(
+                  id: 'x',
+                  key: ValueKey('a'),
+                  child: SizedBox(width: 40, height: 40, child: Text('SRC')),
+                ),
+              )
+            else
+              const Positioned(
+                left: 180,
+                top: 180,
+                child: MotionSharedId(
+                  id: 'x',
+                  key: ValueKey('b'),
+                  child: SizedBox(width: 40, height: 40, child: Text('DST')),
+                ),
+              ),
+          ],
+        );
+
+    testWidgets(
+        'a holder kept alive off-screen is not a take-off point '
+        '(its rect is not finite)', (tester) async {
+      // A page kept alive by AutomaticKeepAlive stays mounted — and registered
+      // — after it is scrolled away, but its sliver stops painting it and
+      // zeroes its paint transform, so its global rect comes back NaN. Measured
+      // every frame, that rect has to count as "not there": flying from it
+      // would hand NaN to the overlay's layout.
+      final pages = PageController();
+      addTearDown(pages.dispose);
+      var showSecond = false;
+      late StateSetter setter;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: MotionSharedScope(
+            duration: const Duration(milliseconds: 200),
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                setter = setState;
+                return Stack(
+                  children: [
+                    PageView(
+                      controller: pages,
+                      children: const [
+                        _KeptAlive(
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: MotionSharedId(
+                              id: 'x',
+                              key: ValueKey('a'),
+                              child: SizedBox(
+                                  width: 40, height: 40, child: Text('X')),
+                            ),
+                          ),
+                        ),
+                        SizedBox.expand(),
+                      ],
+                    ),
+                    if (showSecond)
+                      const Positioned(
+                        left: 200,
+                        top: 200,
+                        child: MotionSharedId(
+                          id: 'x',
+                          key: ValueKey('b'),
+                          child: SizedBox(
+                              width: 120, height: 120, child: Text('X')),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      pages.jumpToPage(1); // page 0 is kept alive, but no longer painted
+      await tester.pumpAndSettle();
+      final keptAlive = tester.renderObject<RenderBox>(
+          find.byKey(const ValueKey('a'), skipOffstage: false));
+      expect(keptAlive.localToGlobal(Offset.zero).isFinite, isFalse,
+          reason: 'precondition: an unpainted kept-alive box has no finite '
+              'global position — if this stops holding, the test proves nothing');
+
+      setter(() => showSecond = true);
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.takeException(), isNull,
+            reason: 'no flight took off from a NaN rect');
+      }
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('removing the scope mid-flight ends the flight cleanly',
+        (tester) async {
+      var alt = false;
+      var showScope = true;
+      late StateSetter setter;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              setter = setState;
+              if (!showScope) return const SizedBox();
+              return MotionSharedScope(
+                duration: const Duration(milliseconds: 200),
+                child: holderSwap(alt: alt),
+              );
+            },
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      setter(() => alt = true);
+      var sawFlight = false;
+      for (var i = 0; i < 12 && !sawFlight; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        sawFlight = find.text('DST').evaluate().length >= 2;
+      }
+      expect(sawFlight, isTrue, reason: 'precondition: a flight is running');
+
+      // The scope goes away with the flight still in the air — its route was
+      // popped, or a parent rebuilt without it.
+      setter(() => showScope = false);
+      await tester.pump();
+      expect(tester.takeException(), isNull,
+          reason: 'the flight was stopped with the scope, not left ticking');
+      await tester.pump();
+      expect(find.text('DST'), findsNothing,
+          reason: 'the copy left the overlay with it');
+
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'a scope with no Overlay above it skips the flight instead of throwing',
+        (tester) async {
+      // `MaterialApp.builder` sits above the Navigator: a scope placed there
+      // has holders below it but no Overlay to fly them in.
+      var alt = false;
+      late StateSetter setter;
+      await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MotionSharedScope(
+          duration: const Duration(milliseconds: 200),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              setter = setState;
+              return holderSwap(alt: alt);
+            },
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      setter(() => alt = true);
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.takeException(), isNull);
+        expect(find.text('DST'), findsOneWidget,
+            reason: 'the destination simply appears; there is no copy');
+      }
+
+      // Tracking survived the skipped flight: the next hand-off is handled too.
+      setter(() => alt = false);
+      await tester.pumpAndSettle();
+      expect(find.text('SRC'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('forgets an id once nothing holds it', (tester) async {
+      // Bookkeeping has to follow what is mounted, not everything ever shown:
+      // a long lazy grid recycles thousands of ids, and remembering each one's
+      // last State and child would keep all of them alive for the scope's life.
+      final controller = SharedElementController(
+        vsync: tester,
+        overlayOf: () => null,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.linear,
+      );
+      addTearDown(controller.dispose);
+      const rect = Rect.fromLTWH(0, 0, 10, 10);
+      final tokens = [for (var i = 0; i < 50; i++) Object()];
+
+      // The controller measures in a post-frame callback, which does not
+      // itself ask for a frame — a real holder registers during one. Driving
+      // the controller directly, the test has to ask.
+      Future<void> frame() async {
+        tester.binding.scheduleFrame();
+        await tester.pump();
+      }
+
+      for (var i = 0; i < 50; i++) {
+        controller.register(i, tokens[i], () => rect, const SizedBox());
+      }
+      await frame();
+      expect(controller.debugTrackedIdCount, 50);
+
+      for (var i = 0; i < 50; i++) {
+        controller.unregister(i, tokens[i]);
+      }
+      await frame();
+      expect(controller.debugTrackedIdCount, 0);
     });
 
     // The flying copy is built in the Overlay, outside the subtree its holder

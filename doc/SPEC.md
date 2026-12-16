@@ -21,7 +21,18 @@ Behavioral contract for the animations. Guarantees are pinned by
   but keeps its layout box, so the flight lands on the correct destination rect.
 - The flight uses `Positioned.fromRect`, so a **size-flexible** child
   interpolates its layout at each frame (not a uniform scale).
-- Overlay entry + controller are removed/disposed when the flight completes.
+- Overlay entry + controller are removed/disposed when the flight completes —
+  and when the scope is disposed with a flight still in the air, which MUST end
+  it there and then (ticker disposed, copy out of the overlay) rather than
+  leave it running on a dead `State`.
+- **Unpainted holders.** A holder whose global rect is not finite — mounted but
+  not painted, as when a sliver keeps it alive after it scrolls away — MUST be
+  treated as absent: no flight takes off from it or lands on it.
+- **No overlay.** With no `Overlay` above the scope, a hand-off MUST NOT throw;
+  the flight is skipped and the destination simply appears.
+- **Bookkeeping.** The scope MUST NOT keep anything about an id once no holder
+  is left for it; what it remembers follows what is mounted, not what has ever
+  been shown.
 - Route-to-route transitions are out of scope — use Flutter's `Hero`.
 - **Active-holder pick.** When multiple `MotionSharedId`s share an id at once,
   the **newest by birth order** (most recently created `State`) is the active

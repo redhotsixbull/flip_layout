@@ -31,6 +31,21 @@ a design system for its users.
   the grid was scrolled, a tab page slid in — flew from its old position. The
   scope now re-measures after every frame while anything is registered (in a
   post-frame callback, so an idle app does no extra work).
+- **Fixed: a holder kept alive off-screen could launch a flight from a NaN
+  rect.** A page or tile kept mounted by `AutomaticKeepAlive` after scrolling
+  away is not painted and has no finite global position; used as a take-off
+  point it broke the overlay's layout for the length of the flight. Such a
+  holder now counts as absent.
+- **Fixed: removing a `MotionSharedScope` mid-flight threw** ("disposed with an
+  active Ticker") and left the copy in the overlay until it would have landed.
+  Disposing the scope ends its flights.
+- **Fixed: a scope with no `Overlay` above it threw on every hand-off** ("No
+  Overlay widget found") — for instance one placed in `MaterialApp.builder`.
+  The flight is skipped and the destination simply appears.
+- **Fixed: the scope remembered every id it had ever seen.** The last `State`
+  and child widget of each stayed referenced for the scope's lifetime, so a
+  long lazily-built grid grew it without bound. An id is forgotten once nothing
+  holds it.
 - `lib/` imports only `package:flutter/widgets.dart`. No new runtime dependency,
   and the minimum SDK is unchanged.
 - **New: `test/design_system_neutral_test.dart`** — fails the suite if anything

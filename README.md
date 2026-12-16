@@ -303,6 +303,11 @@ jank readout (`flutter run --profile` for representative numbers).
   size-flexible. The active holder is chosen by a **birth-order heuristic** that
   can mispick with 3+ simultaneous holders of one id (see
   [`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md)).
+- Every mounted `MotionSharedId` is measured once per frame while the app is
+  producing frames — that is what lets a flight start from where a scrolled
+  tile actually is. It is cheap per holder, but it is per holder: build large
+  collections lazily (`GridView.builder`) rather than mounting hundreds of
+  shared ids at once.
 - Two spring options: `SpringCurve` gives a fixed-duration spring *look* (no
   momentum); `MotionSpring` is velocity-preserving physics but drives the
   **position slide only** (not the enter/exit fade-scale).
