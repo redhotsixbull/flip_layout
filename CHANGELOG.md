@@ -1,3 +1,43 @@
+## 0.3.0
+
+Design-system neutral. Flutter 3.50 deprecated `package:flutter/material.dart`
+in favour of the standalone `package:material_ui`, and `lib/` imported it for a
+single `Material` wrapper — so `flutter analyze` failed on current stable and
+pub.dev docked the package's analysis score. The fix is not a swap to the new
+package but dropping the dependency: a layout library has no business choosing
+a design system for its users.
+
+- **Behaviour change: the shared-element flight no longer wraps its copy in a
+  `Material`.** It was there to give `Text` a style in the overlay. Instead the
+  flight now captures the inherited themes its **destination holder** sees
+  (`DefaultTextStyle`, `IconTheme`, any `InheritedTheme` — a Material or
+  Cupertino theme included) and re-provides them around the copy, so text and
+  icons look the same in flight as in place. Previously they got the theme's
+  default body style regardless of where the holder sat.
+  **If a shared child relied on that implicit `Material` ancestor** (an
+  `InkWell` or `ListTile` directly under `MotionSharedId`), put a
+  `Material(type: MaterialType.transparency)` inside the shared child — the
+  README shows the pattern.
+- **Fixed: apps already on `package:material_ui` got the wrong `Material`.** Its
+  `Material` and the framework's are different classes, so the old wrapper
+  resolved the *framework* theme (falling back to a default one) and did not
+  satisfy a `material_ui` `InkWell`'s ancestor check. Captured themes are
+  whatever the app actually uses.
+- **A `flightShuttleBuilder`'s `context` now sees those themes too** — it used
+  to be built above the wrapper and saw none of them.
+- `lib/` imports only `package:flutter/widgets.dart`. No new runtime dependency,
+  and the minimum SDK is unchanged.
+- **New: `test/design_system_neutral_test.dart`** — fails the suite if anything
+  under `lib/` imports Material or Cupertino (in-framework or standalone), or if
+  either becomes a runtime dependency.
+- Tests and the example now import `package:material_ui/material_ui.dart`
+  (a dev dependency / example dependency), so running them needs Flutter 3.47
+  or newer. Using the package does not.
+- `flutter_lints` 5 → 6; two list literals in `LayoutMotion` use null-aware
+  elements as the new lint set asks.
+- `SharedElementController.register` takes an optional `contextOf` so a flight
+  can find its holder. The class remains internal machinery (see the roadmap).
+
 ## 0.2.1
 
 Documentation hygiene — no behaviour changes.

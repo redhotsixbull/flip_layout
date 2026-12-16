@@ -1,6 +1,6 @@
 name: flip_layout
 description: Declarative layout & presence animations — enter/exit + FLIP reflow for any layout. A Framer Motion for Flutter.
-version: 0.2.1
+version: 0.3.0
 homepage: https://github.com/redhotsixbull/flip_layout
 repository: https://github.com/redhotsixbull/flip_layout
 issue_tracker: https://github.com/redhotsixbull/flip_layout/issues
@@ -22,6 +22,10 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^5.0.0
+  flutter_lints: ^6.0.0
+  # Tests and README snippets mount the library inside a Material app. The
+  # library itself (lib/) depends on no design system — see
+  # test/design_system_neutral_test.dart.
+  material_ui: ^1.4.0
 
 flutter:

@@ -101,7 +101,13 @@ size changes. FLIP is at its best for **position** animation.
   (which build during layout) don't confuse it. The overlay carries the
   destination child by default; `crossFade: true` dissolves source→destination,
   and `flightShuttleBuilder` replaces the in-flight widget entirely (both ends
-  are passed in) — see below.
+  are passed in) — see below. Because the copy is built outside its holder's
+  subtree, the destination holder's inherited themes are captured with
+  `InheritedTheme.capture` and wrapped around the shuttle. That is the whole
+  mechanism for making the copy look right: the library imports nothing above
+  `package:flutter/widgets.dart`, since a `Material` from the framework and a
+  `Material` from `package:material_ui` are different classes and wrapping the
+  copy in either would be the wrong one for half the apps out there.
 
 ### The birth-order heuristic and its limits
 

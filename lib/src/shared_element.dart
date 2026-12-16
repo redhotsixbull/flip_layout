@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 /// Wrap a region in a [MotionSharedScope], then give two widgets the same
 /// [MotionSharedId] `id`. When one disappears and the other appears (or the
@@ -22,6 +22,14 @@ import 'package:flutter/material.dart';
 /// destination widgets, either set [crossFade] (the built-in shuttle dissolves
 /// from the source child to the destination child), or supply a
 /// [flightShuttleBuilder] to render a fully custom in-flight widget.
+///
+/// The flying copy is built in the [Overlay], outside the subtree its holder
+/// lives in, so the inherited themes the destination holder sees
+/// ([DefaultTextStyle], [IconTheme], a design system's theme — anything that
+/// is an [InheritedTheme]) are captured at take-off and re-provided around it.
+/// Nothing else is added: this library depends on no design system, so a child
+/// that needs a particular *ancestor widget* in flight (an ink well needs a
+/// `Material` above it) has to bring that ancestor itself.
 class MotionSharedScope extends StatefulWidget {
   const MotionSharedScope({
     super.key,
@@ -124,7 +132,7 @@ typedef MotionFlightShuttleBuilder = Widget Function(
 typedef _RectGetter = Rect? Function();
 
 class _Registration {
-  _Registration(this.token, this.rectOf, this.child);
+  _Registration(this.token, this.rectOf, this.child, this.contextOf);
 
   /// Identity of the element currently holding this id (its State object). A
   /// flight is only triggered when this *changes* (one widget replaced another),
@@ -132,6 +140,10 @@ class _Registration {
   final Object token;
   _RectGetter rectOf;
   Widget child;
+
+  /// The holder's live [BuildContext] (null once it is unmounted), read at
+  /// take-off to capture the inherited themes the flying copy should see.
+  final BuildContext? Function()? contextOf;
 }
 
 /// Tracks active [MotionSharedId]s by id, and flies an overlay copy from an
@@ -201,9 +213,20 @@ class SharedElementController extends ChangeNotifier {
     return active == null || identical(active, token);
   }
 
-  void register(Object id, Object token, Rect? Function() rectOf, Widget child) {
+  /// Registers [token] as a holder of [id]. [contextOf] returns the holder's
+  /// live [BuildContext] (or null once unmounted); a flight landing on this
+  /// holder captures its inherited themes through it. Without it the flying
+  /// copy sees only what the [Overlay] itself inherits.
+  void register(
+    Object id,
+    Object token,
+    Rect? Function() rectOf,
+    Widget child, {
+    BuildContext? Function()? contextOf,
+  }) {
     _birth.putIfAbsent(token, () => _birthSeq++);
-    (_holders[id] ??= {})[token] = _Registration(token, rectOf, child);
+    (_holders[id] ??= {})[token] =
+        _Registration(token, rectOf, child, contextOf);
     _schedule();
   }
 
@@ -266,7 +289,10 @@ class SharedElementController extends ChangeNotifier {
       _lastChild[id] = reg.child;
 
       if (continuous && swapped && lastRect != null && lastRect != rect) {
-        _fly(id, lastRect, rect, fromChild: lastChild, toChild: reg.child);
+        _fly(id, lastRect, rect,
+            fromChild: lastChild,
+            toChild: reg.child,
+            holderContext: reg.contextOf?.call());
       }
     }
     _seenLastProcess = present;
@@ -276,12 +302,22 @@ class SharedElementController extends ChangeNotifier {
   }
 
   void _fly(Object id, Rect from, Rect to,
-      {required Widget toChild, Widget? fromChild}) {
+      {required Widget toChild, Widget? fromChild, BuildContext? holderContext}) {
     final overlay = overlayOf();
     if (overlay == null) {
       _lastRect[id] = to;
       return;
     }
+    // The copy is built in the overlay, outside the subtree its holder lives
+    // in, so it would lose every inherited theme between the two — text falls
+    // back to the "missing style" look, icons to their default colour. Capture
+    // what the destination holder sees and re-provide it around the flight.
+    // This is deliberately design-system neutral: whatever theme the app uses
+    // (Material, Cupertino, its own) travels as an [InheritedTheme], and no
+    // widget from any of them is inserted here.
+    final themes = holderContext == null
+        ? null
+        : InheritedTheme.capture(from: holderContext, to: overlay.context);
     _flying.add(id);
     notifyListeners(); // real widget with this id hides itself
 
@@ -304,16 +340,17 @@ class SharedElementController extends ChangeNotifier {
           // Positioned.fromRect gives the child tight rect constraints, so a
           // size-flexible child re-lays-out at each interpolated size (true
           // layout interpolation, not a scale). Give shared children no fixed
-          // size for the smoothest result. The Material provides a proper text
-          // style context in the overlay (otherwise Text shows the yellow
-          // "missing style" underline).
+          // size for the smoothest result.
+          //
+          // The shuttle is built *under* the captured themes (hence the
+          // Builder), so a flightShuttleBuilder's context sees them too.
+          final Widget shuttle = Builder(
+            builder: (context) => _buildShuttle(
+                context, curved, source, toChild, shuttleBuilder, wantsCrossFade),
+          );
           return Positioned.fromRect(
             rect: rect,
-            child: Material(
-              type: MaterialType.transparency,
-              child: _buildShuttle(
-                  context, curved, source, toChild, shuttleBuilder, wantsCrossFade),
-            ),
+            child: themes?.wrap(shuttle) ?? shuttle,
           );
         },
       ),
@@ -402,7 +439,8 @@ class _MotionSharedIdState extends State<MotionSharedId> {
     final controller = _scope;
     // Register (idempotent). `this` is the identity token: a flight only fires
     // when a *different* element takes over the id, not when this one moves.
-    controller?.register(widget.id, this, _measure, widget.child);
+    controller?.register(widget.id, this, _measure, widget.child,
+        contextOf: () => mounted ? context : null);
     final show = controller?.shouldShow(widget.id, this) ?? true;
 
     return KeyedSubtree(

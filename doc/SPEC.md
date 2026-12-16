@@ -28,6 +28,19 @@ Behavioral contract for the animations. Guarantees are pinned by
   in-flight widget entirely; `animation` runs 0→1 shaped by the scope `curve`.
   Flight tunables are snapshotted per flight, so a mid-flight scope rebuild does
   not mutate an in-progress flight.
+- **Inherited themes.** The flying copy is built in the `Overlay`, outside the
+  subtree its holder lives in, so the flight MUST re-provide every
+  `InheritedTheme` between the overlay and the **destination holder**
+  (`DefaultTextStyle`, `IconTheme`, a design system's theme) around the whole
+  shuttle — source child, destination child and the `flightShuttleBuilder`
+  `context` alike. They are captured once at take-off; a theme change during a
+  flight takes effect on the next one.
+- **Design-system neutrality.** `lib/` MUST NOT import Material or Cupertino —
+  neither `package:flutter/material.dart` / `cupertino.dart` nor
+  `package:material_ui` / `package:cupertino_ui` — and neither may be a runtime
+  dependency. The flight therefore MUST NOT insert a `Material` (or any other
+  design-system widget) around the copy: a child that needs such an ancestor in
+  flight carries it itself. Pinned by `test/design_system_neutral_test.dart`.
 
 ## 0. `MotionGroup` — declarative collection (layout + presence)
 

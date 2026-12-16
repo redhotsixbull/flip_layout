@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flip_layout/flip_layout.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1033,6 +1033,178 @@ void main() {
       expect(find.text('SRC'), findsOneWidget,
           reason: 'ends on the source, overlays cleaned up');
       expect(find.text('DST'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    // The flying copy is built in the Overlay, outside the subtree its holder
+    // lives in. These pin SPEC §-1 "Inherited themes": what the holder inherits
+    // travels with the copy, and nothing from any design system is inserted.
+    //
+    // The host is deliberately `WidgetsApp` — no Material, no Cupertino — with
+    // a DefaultTextStyle and an IconTheme sitting BETWEEN the Overlay and the
+    // holders, which is exactly what a copy built in the overlay would lose.
+    const themedStyle = TextStyle(fontSize: 31, color: Color(0xFF123456));
+    const themedIcons = IconThemeData(size: 37, color: Color(0xFF654321));
+
+    Widget themedHost({
+      required bool alt,
+      required void Function(StateSetter) capture,
+      MotionFlightShuttleBuilder? flightShuttleBuilder,
+    }) {
+      Widget holder(String key, double offset, double size) => Positioned(
+            left: offset,
+            top: offset,
+            child: MotionSharedId(
+              id: 'x',
+              key: ValueKey(key),
+              child: SizedBox(width: size, height: size, child: const Text('X')),
+            ),
+          );
+      return WidgetsApp(
+        color: const Color(0xFF000000),
+        pageRouteBuilder: <T>(settings, builder) => PageRouteBuilder<T>(
+          settings: settings,
+          pageBuilder: (context, _, _) => builder(context),
+        ),
+        home: DefaultTextStyle(
+          style: themedStyle,
+          child: IconTheme(
+            data: themedIcons,
+            child: MotionSharedScope(
+              duration: const Duration(milliseconds: 200),
+              flightShuttleBuilder: flightShuttleBuilder,
+              child: StatefulBuilder(
+                builder: (context, setState) {
+                  capture(setState);
+                  return Stack(
+                    children: [
+                      if (!alt) holder('a', 0, 60) else holder('b', 180, 140),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    testWidgets('the flying copy inherits the destination holder\'s themes',
+        (tester) async {
+      var alt = false;
+      late StateSetter setter;
+      Widget host() => themedHost(alt: alt, capture: (s) => setter = s);
+
+      await tester.pumpWidget(host());
+      await tester.pumpAndSettle();
+      setter(() => alt = true);
+      await tester.pumpWidget(host());
+
+      // Mid-flight there are two 'X's: the real (hidden) destination holder and
+      // the copy in the overlay. Both must resolve the same inherited themes.
+      var copies = const <Element>[];
+      for (var i = 0; i < 12 && copies.length < 2; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        copies = find.text('X').evaluate().toList();
+      }
+      expect(copies, hasLength(2), reason: 'real holder + flying copy');
+      for (final element in copies) {
+        expect(DefaultTextStyle.of(element).style, themedStyle,
+            reason: 'the copy keeps the holder\'s DefaultTextStyle');
+        expect(IconTheme.of(element).size, themedIcons.size,
+            reason: 'the copy keeps the holder\'s IconTheme');
+      }
+
+      await tester.pumpAndSettle();
+      expect(find.text('X'), findsOneWidget, reason: 'flight cleaned up');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a flightShuttleBuilder context sees the captured themes too',
+        (tester) async {
+      var alt = false;
+      late StateSetter setter;
+      TextStyle? seenByBuilder;
+      Widget host() => themedHost(
+            alt: alt,
+            capture: (s) => setter = s,
+            flightShuttleBuilder: (context, animation, fromChild, toChild) {
+              seenByBuilder = DefaultTextStyle.of(context).style;
+              return toChild;
+            },
+          );
+
+      await tester.pumpWidget(host());
+      await tester.pumpAndSettle();
+      setter(() => alt = true);
+      await tester.pumpWidget(host());
+      for (var i = 0; i < 12 && seenByBuilder == null; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(seenByBuilder, themedStyle,
+          reason: 'the shuttle is built under the captured themes');
+
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a child that brings its own Material keeps its ink in flight',
+        (tester) async {
+      // The library inserts no Material above the copy, so a child whose
+      // descendants need one (InkWell asserts it has a Material ancestor)
+      // carries it itself — the pattern the README documents.
+      var alt = false;
+      late StateSetter setter;
+      Widget holder(String key, double offset, double size) => Positioned(
+            left: offset,
+            top: offset,
+            child: MotionSharedId(
+              id: 'x',
+              key: ValueKey(key),
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  onTap: () {},
+                  child: SizedBox(
+                      width: size, height: size, child: const Text('X')),
+                ),
+              ),
+            ),
+          );
+      Widget host() => MaterialApp(
+            home: Scaffold(
+              body: MotionSharedScope(
+                duration: const Duration(milliseconds: 200),
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    setter = setState;
+                    return Stack(
+                      children: [
+                        if (!alt) holder('a', 0, 60) else holder('b', 180, 140),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(host());
+      await tester.pumpAndSettle();
+      setter(() => alt = true);
+      await tester.pumpWidget(host());
+
+      var sawFlight = false;
+      for (var i = 0; i < 12 && !sawFlight; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        sawFlight = find.byType(InkWell).evaluate().length >= 2;
+        expect(tester.takeException(), isNull,
+            reason: 'the InkWell in the flying copy found its Material');
+      }
+      expect(sawFlight, isTrue);
+
+      await tester.pumpAndSettle();
+      expect(find.byType(InkWell), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
