@@ -257,8 +257,8 @@ class _LayoutMotionState extends State<LayoutMotion>
 
     final drivers = <Listenable>[
       _controller,
-      if (_springX != null) _springX!,
-      if (_springY != null) _springY!,
+      ?_springX,
+      ?_springY,
     ];
 
     // The GlobalKey lives on a MetaData proxy that sits ABOVE the Transform, so

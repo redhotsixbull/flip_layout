@@ -144,6 +144,27 @@ MotionSharedScope(
 )
 ```
 
+The copy flies in the `Overlay`, outside the subtree its holder lives in, so the
+inherited themes the destination holder sees — `DefaultTextStyle`, `IconTheme`,
+your Material or Cupertino theme — are captured at take-off and travel with it:
+text and icons look the same in flight as they do in place.
+
+flip_layout depends on **no design system** — only `package:flutter/widgets.dart`
+— so it works the same under `material_ui`, the in-framework Material library,
+Cupertino, or none of them, and it puts no `Material` around the flying copy. If
+a shared child contains something that needs a `Material` *ancestor* (an
+`InkWell`, a `ListTile`), give it one inside the shared child:
+
+```dart
+MotionSharedId(
+  id: item.id,
+  child: Material(
+    type: MaterialType.transparency,
+    child: InkWell(onTap: () => open(item), child: Thumb(item)),
+  ),
+)
+```
+
 ### `MotionSharedId` vs `Hero`
 
 |  | `Hero` | `MotionSharedId` |
@@ -282,6 +303,11 @@ jank readout (`flutter run --profile` for representative numbers).
   size-flexible. The active holder is chosen by a **birth-order heuristic** that
   can mispick with 3+ simultaneous holders of one id (see
   [`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md)).
+- Every mounted `MotionSharedId` is measured once per frame while the app is
+  producing frames — that is what lets a flight start from where a scrolled
+  tile actually is. It is cheap per holder, but it is per holder: build large
+  collections lazily (`GridView.builder`) rather than mounting hundreds of
+  shared ids at once.
 - Two spring options: `SpringCurve` gives a fixed-duration spring *look* (no
   momentum); `MotionSpring` is velocity-preserving physics but drives the
   **position slide only** (not the enter/exit fade-scale).

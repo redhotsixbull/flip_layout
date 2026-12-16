@@ -1,3 +1,64 @@
+## 0.3.0
+
+Design-system neutral. Flutter 3.50 deprecated `package:flutter/material.dart`
+in favour of the standalone `package:material_ui`, and `lib/` imported it for a
+single `Material` wrapper — so `flutter analyze` failed on current stable and
+pub.dev docked the package's analysis score. The fix is not a swap to the new
+package but dropping the dependency: a layout library has no business choosing
+a design system for its users.
+
+- **Behaviour change: the shared-element flight no longer wraps its copy in a
+  `Material`.** It was there to give `Text` a style in the overlay. Instead the
+  flight now captures the inherited themes its **destination holder** sees
+  (`DefaultTextStyle`, `IconTheme`, any `InheritedTheme` — a Material or
+  Cupertino theme included) and re-provides them around the copy, so text and
+  icons look the same in flight as in place. Previously they got the theme's
+  default body style regardless of where the holder sat.
+  **If a shared child relied on that implicit `Material` ancestor** (an
+  `InkWell` or `ListTile` directly under `MotionSharedId`), put a
+  `Material(type: MaterialType.transparency)` inside the shared child — the
+  README shows the pattern.
+- **Fixed: apps already on `package:material_ui` got the wrong `Material`.** Its
+  `Material` and the framework's are different classes, so the old wrapper
+  resolved the *framework* theme (falling back to a default one) and did not
+  satisfy a `material_ui` `InkWell`'s ancestor check. Captured themes are
+  whatever the app actually uses.
+- **A `flightShuttleBuilder`'s `context` now sees those themes too** — it used
+  to be built above the wrapper and saw none of them.
+- **Fixed: a flight took off from where its source was last *built*, not from
+  where it was.** Holder rects were re-measured only on frames in which some
+  `MotionSharedId` rebuilt, so a tile that had since moved without rebuilding —
+  the grid was scrolled, a tab page slid in — flew from its old position. The
+  scope now re-measures after every frame while anything is registered (in a
+  post-frame callback, so an idle app does no extra work).
+- **Fixed: a holder kept alive off-screen could launch a flight from a NaN
+  rect.** A page or tile kept mounted by `AutomaticKeepAlive` after scrolling
+  away is not painted and has no finite global position; used as a take-off
+  point it broke the overlay's layout for the length of the flight. Such a
+  holder now counts as absent.
+- **Fixed: removing a `MotionSharedScope` mid-flight threw** ("disposed with an
+  active Ticker") and left the copy in the overlay until it would have landed.
+  Disposing the scope ends its flights.
+- **Fixed: a scope with no `Overlay` above it threw on every hand-off** ("No
+  Overlay widget found") — for instance one placed in `MaterialApp.builder`.
+  The flight is skipped and the destination simply appears.
+- **Fixed: the scope remembered every id it had ever seen.** The last `State`
+  and child widget of each stayed referenced for the scope's lifetime, so a
+  long lazily-built grid grew it without bound. An id is forgotten once nothing
+  holds it.
+- `lib/` imports only `package:flutter/widgets.dart`. No new runtime dependency,
+  and the minimum SDK is unchanged.
+- **New: `test/design_system_neutral_test.dart`** — fails the suite if anything
+  under `lib/` imports Material or Cupertino (in-framework or standalone), or if
+  either becomes a runtime dependency.
+- Tests and the example now import `package:material_ui/material_ui.dart`
+  (a dev dependency / example dependency), so running them needs Flutter 3.47
+  or newer. Using the package does not.
+- `flutter_lints` 5 → 6; two list literals in `LayoutMotion` use null-aware
+  elements as the new lint set asks.
+- `SharedElementController.register` takes an optional `contextOf` so a flight
+  can find its holder. The class remains internal machinery (see the roadmap).
+
 ## 0.2.1
 
 Documentation hygiene — no behaviour changes.

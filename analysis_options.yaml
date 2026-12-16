@@ -1,4 +1,11 @@
 include: package:flutter_lints/flutter.yaml
 
+# The Flutter tool adds these excludes itself on `flutter pub get` (3.47+) if
+# they are missing; committing them keeps a plain `pub get` from dirtying the
+# tree.
+analyzer:
+  exclude:
+    - build/**
+
 # Additional information about this file can be found at
 # https://dart.dev/guides/language/analysis-options
