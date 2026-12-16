@@ -94,14 +94,25 @@ size changes. FLIP is at its best for **position** animation.
   wrapped in `LayoutMotion` so they FLIP into place. Exit transitions are
   paint-only, so the layout reflows in one discrete step (no jitter).
 - **`MotionSharedScope` / `MotionSharedId`** — within-page shared elements. A
-  per-scope controller tracks each id's holders and global rect; on a genuine
+  per-scope controller tracks each id's holders and global rect — re-measured
+  in a post-frame callback after *every* frame while anything is registered,
+  because a holder moves without rebuilding whenever it is scrolled (cost: one
+  `localToGlobal` per registered holder per frame the app produces, nothing
+  while it is idle — fine for what a lazy grid keeps mounted, a reason not to
+  mount hundreds of shared ids at once); on a genuine
   hand-off (a *different*, newer element takes the id) it flies an overlay copy
   from the old rect to the new one and hides the non-active holder. The active
   holder is chosen by **birth order**, not registration order, so lazy slivers
   (which build during layout) don't confuse it. The overlay carries the
   destination child by default; `crossFade: true` dissolves source→destination,
   and `flightShuttleBuilder` replaces the in-flight widget entirely (both ends
-  are passed in) — see below.
+  are passed in) — see below. Because the copy is built outside its holder's
+  subtree, the destination holder's inherited themes are captured with
+  `InheritedTheme.capture` and wrapped around the shuttle. That is the whole
+  mechanism for making the copy look right: the library imports nothing above
+  `package:flutter/widgets.dart`, since a `Material` from the framework and a
+  `Material` from `package:material_ui` are different classes and wrapping the
+  copy in either would be the wrong one for half the apps out there.
 
 ### The birth-order heuristic and its limits
 

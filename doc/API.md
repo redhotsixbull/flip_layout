@@ -164,6 +164,13 @@ MotionSharedId({Key? key, required Object id, required Widget child})
   dissolve source→destination, or `flightShuttleBuilder` for a custom in-flight
   widget. The active holder among several is chosen by **birth order** (a
   heuristic — see [`ARCHITECTURE.md`](ARCHITECTURE.md)).
+- The flying copy is wrapped in the inherited themes its **destination holder**
+  sees (`DefaultTextStyle`, `IconTheme`, any `InheritedTheme` — a Material or
+  Cupertino theme included), captured at take-off. A `flightShuttleBuilder`'s
+  `context` sees them too.
+- No widget from any design system is added around the copy. A shared child
+  whose descendants need a `Material` ancestor (`InkWell`, `ListTile`) must
+  contain that `Material` itself.
 
 **Recommended pattern**: don't *replace* the origin screen with the detail —
 **layer** the detail on top (keep the origin mounted). That preserves its

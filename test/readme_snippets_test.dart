@@ -5,7 +5,7 @@
 //
 // Snippets that trail off with `...` inside a constructor call are shown here
 // with the required arguments filled in; everything else is verbatim.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flip_layout/flip_layout.dart';
 
@@ -94,6 +94,25 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('README: a shared child that brings its own Material',
+      (tester) async {
+    const item = _Item('a');
+    void open(_Item item) {}
+    await tester.pumpWidget(MaterialApp(
+      home: MotionSharedScope(
+        child: MotionSharedId(
+          id: item.id,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(onTap: () => open(item), child: _thumb(item)),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(InkWell), findsOneWidget);
   });
 
   testWidgets('README: MotionConfig defaults', (tester) async {

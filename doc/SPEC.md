@@ -11,11 +11,28 @@ Behavioral contract for the animations. Guarantees are pinned by
   between frames (the same element moved, or one element replaced another with
   the same id at a new location), a copy of the current child is flown in an
   `Overlay` from the previous rect to the new rect over `duration`/`curve`.
+- **Take-off rect.** A flight MUST start from the rect its source occupied in
+  the frame before the hand-off — including when the source reached that rect
+  without rebuilding (its scrollable scrolled, an ancestor slid or was
+  transformed). "Per frame" above is therefore an obligation, not a
+  description: every registered holder is re-measured after every frame, not
+  only on the frames in which some holder happens to build.
 - While an id is in flight, the real widget holding that id renders at opacity 0
   but keeps its layout box, so the flight lands on the correct destination rect.
 - The flight uses `Positioned.fromRect`, so a **size-flexible** child
   interpolates its layout at each frame (not a uniform scale).
-- Overlay entry + controller are removed/disposed when the flight completes.
+- Overlay entry + controller are removed/disposed when the flight completes —
+  and when the scope is disposed with a flight still in the air, which MUST end
+  it there and then (ticker disposed, copy out of the overlay) rather than
+  leave it running on a dead `State`.
+- **Unpainted holders.** A holder whose global rect is not finite — mounted but
+  not painted, as when a sliver keeps it alive after it scrolls away — MUST be
+  treated as absent: no flight takes off from it or lands on it.
+- **No overlay.** With no `Overlay` above the scope, a hand-off MUST NOT throw;
+  the flight is skipped and the destination simply appears.
+- **Bookkeeping.** The scope MUST NOT keep anything about an id once no holder
+  is left for it; what it remembers follows what is mounted, not what has ever
+  been shown.
 - Route-to-route transitions are out of scope — use Flutter's `Hero`.
 - **Active-holder pick.** When multiple `MotionSharedId`s share an id at once,
   the **newest by birth order** (most recently created `State`) is the active
@@ -28,6 +45,19 @@ Behavioral contract for the animations. Guarantees are pinned by
   in-flight widget entirely; `animation` runs 0→1 shaped by the scope `curve`.
   Flight tunables are snapshotted per flight, so a mid-flight scope rebuild does
   not mutate an in-progress flight.
+- **Inherited themes.** The flying copy is built in the `Overlay`, outside the
+  subtree its holder lives in, so the flight MUST re-provide every
+  `InheritedTheme` between the overlay and the **destination holder**
+  (`DefaultTextStyle`, `IconTheme`, a design system's theme) around the whole
+  shuttle — source child, destination child and the `flightShuttleBuilder`
+  `context` alike. They are captured once at take-off; a theme change during a
+  flight takes effect on the next one.
+- **Design-system neutrality.** `lib/` MUST NOT import Material or Cupertino —
+  neither `package:flutter/material.dart` / `cupertino.dart` nor
+  `package:material_ui` / `package:cupertino_ui` — and neither may be a runtime
+  dependency. The flight therefore MUST NOT insert a `Material` (or any other
+  design-system widget) around the copy: a child that needs such an ancestor in
+  flight carries it itself. Pinned by `test/design_system_neutral_test.dart`.
 
 ## 0. `MotionGroup` — declarative collection (layout + presence)
 

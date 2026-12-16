@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 /// Wrap a region in a [MotionSharedScope], then give two widgets the same
 /// [MotionSharedId] `id`. When one disappears and the other appears (or the
@@ -22,6 +22,14 @@ import 'package:flutter/material.dart';
 /// destination widgets, either set [crossFade] (the built-in shuttle dissolves
 /// from the source child to the destination child), or supply a
 /// [flightShuttleBuilder] to render a fully custom in-flight widget.
+///
+/// The flying copy is built in the [Overlay], outside the subtree its holder
+/// lives in, so the inherited themes the destination holder sees
+/// ([DefaultTextStyle], [IconTheme], a design system's theme — anything that
+/// is an [InheritedTheme]) are captured at take-off and re-provided around it.
+/// Nothing else is added: this library depends on no design system, so a child
+/// that needs a particular *ancestor widget* in flight (an ink well needs a
+/// `Material` above it) has to bring that ancestor itself.
 class MotionSharedScope extends StatefulWidget {
   const MotionSharedScope({
     super.key,
@@ -69,7 +77,10 @@ class _MotionSharedScopeState extends State<MotionSharedScope>
     super.initState();
     _controller = SharedElementController(
       vsync: this,
-      overlayOf: () => Overlay.of(context),
+      // `maybeOf`: a scope placed above every Overlay (in `WidgetsApp.builder`,
+      // say) has nowhere to fly a copy, and that is a skipped flight, not an
+      // error.
+      overlayOf: () => Overlay.maybeOf(context),
       duration: widget.duration,
       curve: widget.curve,
       flightShuttleBuilder: widget.flightShuttleBuilder,
@@ -124,7 +135,7 @@ typedef MotionFlightShuttleBuilder = Widget Function(
 typedef _RectGetter = Rect? Function();
 
 class _Registration {
-  _Registration(this.token, this.rectOf, this.child);
+  _Registration(this.token, this.rectOf, this.child, this.contextOf);
 
   /// Identity of the element currently holding this id (its State object). A
   /// flight is only triggered when this *changes* (one widget replaced another),
@@ -132,6 +143,10 @@ class _Registration {
   final Object token;
   _RectGetter rectOf;
   Widget child;
+
+  /// The holder's live [BuildContext] (null once it is unmounted), read at
+  /// take-off to capture the inherited themes the flying copy should see.
+  final BuildContext? Function()? contextOf;
 }
 
 /// Tracks active [MotionSharedId]s by id, and flies an overlay copy from an
@@ -174,7 +189,25 @@ class SharedElementController extends ChangeNotifier {
   Set<Object> _seenLastProcess = {};
   bool _scheduled = false;
 
+  // Set when an id loses its last holder; the next [_process] then drops what
+  // it remembers about ids nobody holds.
+  bool _needsPrune = false;
+
+  // One entry per flight in the air: a callback that ends it (idempotent).
+  final Set<VoidCallback> _flights = {};
+
   bool isFlying(Object id) => _flying.contains(id);
+
+  /// How many ids the controller is currently remembering anything about.
+  /// Exposed so tests can check that it follows what is mounted rather than
+  /// everything ever registered.
+  @visibleForTesting
+  int get debugTrackedIdCount => {
+        ..._lastRect.keys,
+        ..._lastHolder.keys,
+        ..._lastChild.keys,
+        ..._resolvedHolder.keys,
+      }.length;
 
   _Registration? _activeReg(Object id) {
     final map = _holders[id];
@@ -201,9 +234,20 @@ class SharedElementController extends ChangeNotifier {
     return active == null || identical(active, token);
   }
 
-  void register(Object id, Object token, Rect? Function() rectOf, Widget child) {
+  /// Registers [token] as a holder of [id]. [contextOf] returns the holder's
+  /// live [BuildContext] (or null once unmounted); a flight landing on this
+  /// holder captures its inherited themes through it. Without it the flying
+  /// copy sees only what the [Overlay] itself inherits.
+  void register(
+    Object id,
+    Object token,
+    Rect? Function() rectOf,
+    Widget child, {
+    BuildContext? Function()? contextOf,
+  }) {
     _birth.putIfAbsent(token, () => _birthSeq++);
-    (_holders[id] ??= {})[token] = _Registration(token, rectOf, child);
+    (_holders[id] ??= {})[token] =
+        _Registration(token, rectOf, child, contextOf);
     _schedule();
   }
 
@@ -211,7 +255,10 @@ class SharedElementController extends ChangeNotifier {
     final map = _holders[id];
     if (map != null) {
       map.remove(token);
-      if (map.isEmpty) _holders.remove(id);
+      if (map.isEmpty) {
+        _holders.remove(id);
+        _needsPrune = true;
+      }
     }
     _birth.remove(token);
     // Re-run the diff so this frame's change is recorded.
@@ -223,8 +270,20 @@ class SharedElementController extends ChangeNotifier {
     _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
+      if (_disposed) return;
       if (vsync is State && !(vsync as State).mounted) return;
-      _process();
+      try {
+        _process();
+      } finally {
+        // Keep measuring after every frame for as long as anything is
+        // registered. A holder moves without rebuilding all the time — its
+        // scrollable scrolls, an ancestor slides or transforms — and the next
+        // hand-off has to fly from where the element *is*, not from where it
+        // was the last time it happened to build. A post-frame callback does
+        // not request a frame, so this costs nothing while the app is idle.
+        // In a `finally` so one failed pass cannot silently end the tracking.
+        if (_holders.isNotEmpty && !_disposed) _schedule();
+      }
     });
   }
 
@@ -235,7 +294,11 @@ class SharedElementController extends ChangeNotifier {
       final reg = _activeReg(id);
       if (reg == null) continue;
       final rect = reg.rectOf();
-      if (rect == null || rect.isEmpty) continue;
+      // Not finite: a holder that is mounted but not painted — kept alive in a
+      // sliver after scrolling away — has a zeroed paint transform, and its
+      // global rect comes back NaN (which `isEmpty` does not catch). It has no
+      // position to fly from or to, so it counts as absent.
+      if (rect == null || !rect.isFinite || rect.isEmpty) continue;
       present.add(id);
 
       // The newest (front) holder is the visible one for this id.
@@ -266,22 +329,48 @@ class SharedElementController extends ChangeNotifier {
       _lastChild[id] = reg.child;
 
       if (continuous && swapped && lastRect != null && lastRect != rect) {
-        _fly(id, lastRect, rect, fromChild: lastChild, toChild: reg.child);
+        _fly(id, lastRect, rect,
+            fromChild: lastChild,
+            toChild: reg.child,
+            holderContext: reg.contextOf?.call());
       }
     }
     _seenLastProcess = present;
+    if (_needsPrune) {
+      // Forget ids nobody holds any more. What is remembered about an id is
+      // only ever read for a hand-off, and a hand-off needs the id present in
+      // the pass before it — so once an id has no holder left, nothing here can
+      // be used again, and keeping it would pin every recycled tile's State
+      // and child widget for the life of the scope.
+      _needsPrune = false;
+      bool gone(Object id, Object? _) => !_holders.containsKey(id);
+      _lastRect.removeWhere(gone);
+      _lastHolder.removeWhere(gone);
+      _lastChild.removeWhere(gone);
+      _resolvedHolder.removeWhere(gone);
+    }
     // Reveal/hide holders whose active status changed (e.g. source tile hides
     // once the detail takes over the id, and reappears when it closes).
     if (resolvedChanged && !_disposed) notifyListeners();
   }
 
   void _fly(Object id, Rect from, Rect to,
-      {required Widget toChild, Widget? fromChild}) {
+      {required Widget toChild, Widget? fromChild, BuildContext? holderContext}) {
     final overlay = overlayOf();
     if (overlay == null) {
       _lastRect[id] = to;
       return;
     }
+    // The copy is built in the overlay, outside the subtree its holder lives
+    // in, so it would lose every inherited theme between the two — text falls
+    // back to the "missing style" look, icons to their default colour. Capture
+    // what the destination holder sees and re-provide it around the flight.
+    // This is deliberately design-system neutral: whatever theme the app uses
+    // (Material, Cupertino, its own) travels as an [InheritedTheme], and no
+    // widget from any of them is inserted here.
+    final themes = holderContext == null
+        ? null
+        : InheritedTheme.capture(from: holderContext, to: overlay.context);
     _flying.add(id);
     notifyListeners(); // real widget with this id hides itself
 
@@ -304,28 +393,38 @@ class SharedElementController extends ChangeNotifier {
           // Positioned.fromRect gives the child tight rect constraints, so a
           // size-flexible child re-lays-out at each interpolated size (true
           // layout interpolation, not a scale). Give shared children no fixed
-          // size for the smoothest result. The Material provides a proper text
-          // style context in the overlay (otherwise Text shows the yellow
-          // "missing style" underline).
+          // size for the smoothest result.
+          //
+          // The shuttle is built *under* the captured themes (hence the
+          // Builder), so a flightShuttleBuilder's context sees them too.
+          final Widget shuttle = Builder(
+            builder: (context) => _buildShuttle(
+                context, curved, source, toChild, shuttleBuilder, wantsCrossFade),
+          );
           return Positioned.fromRect(
             rect: rect,
-            child: Material(
-              type: MaterialType.transparency,
-              child: _buildShuttle(
-                  context, curved, source, toChild, shuttleBuilder, wantsCrossFade),
-            ),
+            child: themes?.wrap(shuttle) ?? shuttle,
           );
         },
       ),
     );
-    overlay.insert(entry);
-    controller.forward().whenCompleteOrCancel(() {
+    // Ends the flight exactly once — when it lands, or early when the scope is
+    // disposed with it still in the air (see [dispose]).
+    var ended = false;
+    late final VoidCallback end;
+    end = () {
+      if (ended) return;
+      ended = true;
+      _flights.remove(end);
       entry.remove();
       curved.dispose();
       controller.dispose();
       _flying.remove(id);
       if (!_disposed) notifyListeners(); // reveal the real widget
-    });
+    };
+    _flights.add(end);
+    overlay.insert(entry);
+    controller.forward().whenCompleteOrCancel(end);
   }
 
   /// Builds the widget carried in the overlay during a flight: a custom
@@ -357,6 +456,12 @@ class SharedElementController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    // A flight's ticker belongs to the scope's State. Left running, it trips
+    // "disposed with an active Ticker" and its copy lingers in the overlay
+    // until it would have landed — so land every flight now.
+    for (final end in _flights.toList()) {
+      end();
+    }
     super.dispose();
   }
 }
@@ -402,7 +507,8 @@ class _MotionSharedIdState extends State<MotionSharedId> {
     final controller = _scope;
     // Register (idempotent). `this` is the identity token: a flight only fires
     // when a *different* element takes over the id, not when this one moves.
-    controller?.register(widget.id, this, _measure, widget.child);
+    controller?.register(widget.id, this, _measure, widget.child,
+        contextOf: () => mounted ? context : null);
     final show = controller?.shouldShow(widget.id, this) ?? true;
 
     return KeyedSubtree(

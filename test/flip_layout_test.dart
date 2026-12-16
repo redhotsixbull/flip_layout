@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flip_layout/flip_layout.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -14,6 +14,28 @@ Offset _translateOf(WidgetTester tester, String label) {
   );
   final t = transform.transform.getTranslation();
   return Offset(t.x, t.y);
+}
+
+/// Keeps its child alive in a lazy sliver (a `PageView` page, a list tile)
+/// after it has been scrolled away — mounted and registered, but not painted.
+class _KeptAlive extends StatefulWidget {
+  const _KeptAlive({required this.child});
+  final Widget child;
+
+  @override
+  State<_KeptAlive> createState() => _KeptAliveState();
+}
+
+class _KeptAliveState extends State<_KeptAlive>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
 }
 
 void main() {
@@ -1033,6 +1055,495 @@ void main() {
       expect(find.text('SRC'), findsOneWidget,
           reason: 'ends on the source, overlays cleaned up');
       expect(find.text('DST'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'a flight starts where the source IS, not where it last built '
+        '(it scrolled without rebuilding)', (tester) async {
+      // The hard case on purpose: the source lives in a scrollable and is
+      // REPLACED by the destination in a single frame, so by the time the
+      // hand-off is seen the source is gone and only its tracked rect can say
+      // where it was. Scrolling moves it without rebuilding it — a rect
+      // recorded only on build would still point at the pre-scroll position.
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      var alt = false;
+      late StateSetter setter;
+      Widget build() => MaterialApp(
+            home: Scaffold(
+              body: MotionSharedScope(
+                duration: const Duration(milliseconds: 200),
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    setter = setState;
+                    return Stack(
+                      children: [
+                        SingleChildScrollView(
+                          controller: scroll,
+                          child: SizedBox(
+                            height: 2000,
+                            child: Align(
+                              alignment: Alignment.topLeft,
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 300),
+                                child: alt
+                                    ? const SizedBox(width: 40, height: 40)
+                                    : const MotionSharedId(
+                                        id: 'x',
+                                        key: ValueKey('a'),
+                                        child: SizedBox(
+                                            width: 40,
+                                            height: 40,
+                                            child: Text('X')),
+                                      ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (alt)
+                          const Positioned(
+                            left: 300,
+                            top: 20,
+                            child: MotionSharedId(
+                              id: 'x',
+                              key: ValueKey('b'),
+                              child: SizedBox(
+                                  width: 120, height: 120, child: Text('X')),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+
+      // The overlay copy is the only Positioned built with `fromRect` (so the
+      // only one carrying an explicit width as well as a left).
+      Rect? flightRect() {
+        for (final element in find.byType(Positioned).evaluate()) {
+          final p = element.widget as Positioned;
+          if (p.left != null && p.width != null) {
+            return Rect.fromLTWH(p.left!, p.top!, p.width!, p.height!);
+          }
+        }
+        return null;
+      }
+
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+      final built = tester.getRect(find.byKey(const ValueKey('a')));
+
+      scroll.jumpTo(150); // moves the source; rebuilds nothing
+      await tester.pump();
+      final moved = tester.getRect(find.byKey(const ValueKey('a')));
+      expect(moved.top, built.top - 150, reason: 'the source really moved');
+
+      setter(() => alt = true); // replace source with destination → fly
+      Rect? first;
+      for (var i = 0; i < 6 && first == null; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        first = flightRect();
+      }
+      expect(first, isNotNull, reason: 'a flight started');
+      expect(first!.topLeft, offsetMoreOrLessEquals(moved.topLeft, epsilon: 0.5),
+          reason: 'take-off is from the scrolled position, not the built one');
+      expect(first.size, moved.size);
+
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    // A plain source→destination swap, with the scope itself removable and
+    // optionally hoisted above the Navigator (where there is no Overlay).
+    Widget holderSwap({required bool alt}) => Stack(
+          children: [
+            if (!alt)
+              const Positioned(
+                left: 0,
+                top: 0,
+                child: MotionSharedId(
+                  id: 'x',
+                  key: ValueKey('a'),
+                  child: SizedBox(width: 40, height: 40, child: Text('SRC')),
+                ),
+              )
+            else
+              const Positioned(
+                left: 180,
+                top: 180,
+                child: MotionSharedId(
+                  id: 'x',
+                  key: ValueKey('b'),
+                  child: SizedBox(width: 40, height: 40, child: Text('DST')),
+                ),
+              ),
+          ],
+        );
+
+    testWidgets(
+        'a holder kept alive off-screen is not a take-off point '
+        '(its rect is not finite)', (tester) async {
+      // A page kept alive by AutomaticKeepAlive stays mounted — and registered
+      // — after it is scrolled away, but its sliver stops painting it and
+      // zeroes its paint transform, so its global rect comes back NaN. Measured
+      // every frame, that rect has to count as "not there": flying from it
+      // would hand NaN to the overlay's layout.
+      final pages = PageController();
+      addTearDown(pages.dispose);
+      var showSecond = false;
+      late StateSetter setter;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: MotionSharedScope(
+            duration: const Duration(milliseconds: 200),
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                setter = setState;
+                return Stack(
+                  children: [
+                    PageView(
+                      controller: pages,
+                      children: const [
+                        _KeptAlive(
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: MotionSharedId(
+                              id: 'x',
+                              key: ValueKey('a'),
+                              child: SizedBox(
+                                  width: 40, height: 40, child: Text('X')),
+                            ),
+                          ),
+                        ),
+                        SizedBox.expand(),
+                      ],
+                    ),
+                    if (showSecond)
+                      const Positioned(
+                        left: 200,
+                        top: 200,
+                        child: MotionSharedId(
+                          id: 'x',
+                          key: ValueKey('b'),
+                          child: SizedBox(
+                              width: 120, height: 120, child: Text('X')),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      pages.jumpToPage(1); // page 0 is kept alive, but no longer painted
+      await tester.pumpAndSettle();
+      final keptAlive = tester.renderObject<RenderBox>(
+          find.byKey(const ValueKey('a'), skipOffstage: false));
+      expect(keptAlive.localToGlobal(Offset.zero).isFinite, isFalse,
+          reason: 'precondition: an unpainted kept-alive box has no finite '
+              'global position — if this stops holding, the test proves nothing');
+
+      setter(() => showSecond = true);
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.takeException(), isNull,
+            reason: 'no flight took off from a NaN rect');
+      }
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('removing the scope mid-flight ends the flight cleanly',
+        (tester) async {
+      var alt = false;
+      var showScope = true;
+      late StateSetter setter;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              setter = setState;
+              if (!showScope) return const SizedBox();
+              return MotionSharedScope(
+                duration: const Duration(milliseconds: 200),
+                child: holderSwap(alt: alt),
+              );
+            },
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      setter(() => alt = true);
+      var sawFlight = false;
+      for (var i = 0; i < 12 && !sawFlight; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        sawFlight = find.text('DST').evaluate().length >= 2;
+      }
+      expect(sawFlight, isTrue, reason: 'precondition: a flight is running');
+
+      // The scope goes away with the flight still in the air — its route was
+      // popped, or a parent rebuilt without it.
+      setter(() => showScope = false);
+      await tester.pump();
+      expect(tester.takeException(), isNull,
+          reason: 'the flight was stopped with the scope, not left ticking');
+      await tester.pump();
+      expect(find.text('DST'), findsNothing,
+          reason: 'the copy left the overlay with it');
+
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'a scope with no Overlay above it skips the flight instead of throwing',
+        (tester) async {
+      // `MaterialApp.builder` sits above the Navigator: a scope placed there
+      // has holders below it but no Overlay to fly them in.
+      var alt = false;
+      late StateSetter setter;
+      await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MotionSharedScope(
+          duration: const Duration(milliseconds: 200),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              setter = setState;
+              return holderSwap(alt: alt);
+            },
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      setter(() => alt = true);
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.takeException(), isNull);
+        expect(find.text('DST'), findsOneWidget,
+            reason: 'the destination simply appears; there is no copy');
+      }
+
+      // Tracking survived the skipped flight: the next hand-off is handled too.
+      setter(() => alt = false);
+      await tester.pumpAndSettle();
+      expect(find.text('SRC'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('forgets an id once nothing holds it', (tester) async {
+      // Bookkeeping has to follow what is mounted, not everything ever shown:
+      // a long lazy grid recycles thousands of ids, and remembering each one's
+      // last State and child would keep all of them alive for the scope's life.
+      final controller = SharedElementController(
+        vsync: tester,
+        overlayOf: () => null,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.linear,
+      );
+      addTearDown(controller.dispose);
+      const rect = Rect.fromLTWH(0, 0, 10, 10);
+      final tokens = [for (var i = 0; i < 50; i++) Object()];
+
+      // The controller measures in a post-frame callback, which does not
+      // itself ask for a frame — a real holder registers during one. Driving
+      // the controller directly, the test has to ask.
+      Future<void> frame() async {
+        tester.binding.scheduleFrame();
+        await tester.pump();
+      }
+
+      for (var i = 0; i < 50; i++) {
+        controller.register(i, tokens[i], () => rect, const SizedBox());
+      }
+      await frame();
+      expect(controller.debugTrackedIdCount, 50);
+
+      for (var i = 0; i < 50; i++) {
+        controller.unregister(i, tokens[i]);
+      }
+      await frame();
+      expect(controller.debugTrackedIdCount, 0);
+    });
+
+    // The flying copy is built in the Overlay, outside the subtree its holder
+    // lives in. These pin SPEC §-1 "Inherited themes": what the holder inherits
+    // travels with the copy, and nothing from any design system is inserted.
+    //
+    // The host is deliberately `WidgetsApp` — no Material, no Cupertino — with
+    // a DefaultTextStyle and an IconTheme sitting BETWEEN the Overlay and the
+    // holders, which is exactly what a copy built in the overlay would lose.
+    const themedStyle = TextStyle(fontSize: 31, color: Color(0xFF123456));
+    const themedIcons = IconThemeData(size: 37, color: Color(0xFF654321));
+
+    Widget themedHost({
+      required bool alt,
+      required void Function(StateSetter) capture,
+      MotionFlightShuttleBuilder? flightShuttleBuilder,
+    }) {
+      Widget holder(String key, double offset, double size) => Positioned(
+            left: offset,
+            top: offset,
+            child: MotionSharedId(
+              id: 'x',
+              key: ValueKey(key),
+              child: SizedBox(width: size, height: size, child: const Text('X')),
+            ),
+          );
+      return WidgetsApp(
+        color: const Color(0xFF000000),
+        pageRouteBuilder: <T>(settings, builder) => PageRouteBuilder<T>(
+          settings: settings,
+          pageBuilder: (context, _, _) => builder(context),
+        ),
+        home: DefaultTextStyle(
+          style: themedStyle,
+          child: IconTheme(
+            data: themedIcons,
+            child: MotionSharedScope(
+              duration: const Duration(milliseconds: 200),
+              flightShuttleBuilder: flightShuttleBuilder,
+              child: StatefulBuilder(
+                builder: (context, setState) {
+                  capture(setState);
+                  return Stack(
+                    children: [
+                      if (!alt) holder('a', 0, 60) else holder('b', 180, 140),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    testWidgets('the flying copy inherits the destination holder\'s themes',
+        (tester) async {
+      var alt = false;
+      late StateSetter setter;
+      Widget host() => themedHost(alt: alt, capture: (s) => setter = s);
+
+      await tester.pumpWidget(host());
+      await tester.pumpAndSettle();
+      setter(() => alt = true);
+      await tester.pumpWidget(host());
+
+      // Mid-flight there are two 'X's: the real (hidden) destination holder and
+      // the copy in the overlay. Both must resolve the same inherited themes.
+      var copies = const <Element>[];
+      for (var i = 0; i < 12 && copies.length < 2; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        copies = find.text('X').evaluate().toList();
+      }
+      expect(copies, hasLength(2), reason: 'real holder + flying copy');
+      for (final element in copies) {
+        expect(DefaultTextStyle.of(element).style, themedStyle,
+            reason: 'the copy keeps the holder\'s DefaultTextStyle');
+        expect(IconTheme.of(element).size, themedIcons.size,
+            reason: 'the copy keeps the holder\'s IconTheme');
+      }
+
+      await tester.pumpAndSettle();
+      expect(find.text('X'), findsOneWidget, reason: 'flight cleaned up');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a flightShuttleBuilder context sees the captured themes too',
+        (tester) async {
+      var alt = false;
+      late StateSetter setter;
+      TextStyle? seenByBuilder;
+      Widget host() => themedHost(
+            alt: alt,
+            capture: (s) => setter = s,
+            flightShuttleBuilder: (context, animation, fromChild, toChild) {
+              seenByBuilder = DefaultTextStyle.of(context).style;
+              return toChild;
+            },
+          );
+
+      await tester.pumpWidget(host());
+      await tester.pumpAndSettle();
+      setter(() => alt = true);
+      await tester.pumpWidget(host());
+      for (var i = 0; i < 12 && seenByBuilder == null; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(seenByBuilder, themedStyle,
+          reason: 'the shuttle is built under the captured themes');
+
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a child that brings its own Material keeps its ink in flight',
+        (tester) async {
+      // The library inserts no Material above the copy, so a child whose
+      // descendants need one (InkWell asserts it has a Material ancestor)
+      // carries it itself — the pattern the README documents.
+      var alt = false;
+      late StateSetter setter;
+      Widget holder(String key, double offset, double size) => Positioned(
+            left: offset,
+            top: offset,
+            child: MotionSharedId(
+              id: 'x',
+              key: ValueKey(key),
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  onTap: () {},
+                  child: SizedBox(
+                      width: size, height: size, child: const Text('X')),
+                ),
+              ),
+            ),
+          );
+      Widget host() => MaterialApp(
+            home: Scaffold(
+              body: MotionSharedScope(
+                duration: const Duration(milliseconds: 200),
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    setter = setState;
+                    return Stack(
+                      children: [
+                        if (!alt) holder('a', 0, 60) else holder('b', 180, 140),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(host());
+      await tester.pumpAndSettle();
+      setter(() => alt = true);
+      await tester.pumpWidget(host());
+
+      var sawFlight = false;
+      for (var i = 0; i < 12 && !sawFlight; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        sawFlight = find.byType(InkWell).evaluate().length >= 2;
+        expect(tester.takeException(), isNull,
+            reason: 'the InkWell in the flying copy found its Material');
+      }
+      expect(sawFlight, isTrue);
+
+      await tester.pumpAndSettle();
+      expect(find.byType(InkWell), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
