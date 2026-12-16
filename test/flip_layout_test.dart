@@ -1036,6 +1036,104 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets(
+        'a flight starts where the source IS, not where it last built '
+        '(it scrolled without rebuilding)', (tester) async {
+      // The hard case on purpose: the source lives in a scrollable and is
+      // REPLACED by the destination in a single frame, so by the time the
+      // hand-off is seen the source is gone and only its tracked rect can say
+      // where it was. Scrolling moves it without rebuilding it — a rect
+      // recorded only on build would still point at the pre-scroll position.
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      var alt = false;
+      late StateSetter setter;
+      Widget build() => MaterialApp(
+            home: Scaffold(
+              body: MotionSharedScope(
+                duration: const Duration(milliseconds: 200),
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    setter = setState;
+                    return Stack(
+                      children: [
+                        SingleChildScrollView(
+                          controller: scroll,
+                          child: SizedBox(
+                            height: 2000,
+                            child: Align(
+                              alignment: Alignment.topLeft,
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 300),
+                                child: alt
+                                    ? const SizedBox(width: 40, height: 40)
+                                    : const MotionSharedId(
+                                        id: 'x',
+                                        key: ValueKey('a'),
+                                        child: SizedBox(
+                                            width: 40,
+                                            height: 40,
+                                            child: Text('X')),
+                                      ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (alt)
+                          const Positioned(
+                            left: 300,
+                            top: 20,
+                            child: MotionSharedId(
+                              id: 'x',
+                              key: ValueKey('b'),
+                              child: SizedBox(
+                                  width: 120, height: 120, child: Text('X')),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+
+      // The overlay copy is the only Positioned built with `fromRect` (so the
+      // only one carrying an explicit width as well as a left).
+      Rect? flightRect() {
+        for (final element in find.byType(Positioned).evaluate()) {
+          final p = element.widget as Positioned;
+          if (p.left != null && p.width != null) {
+            return Rect.fromLTWH(p.left!, p.top!, p.width!, p.height!);
+          }
+        }
+        return null;
+      }
+
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+      final built = tester.getRect(find.byKey(const ValueKey('a')));
+
+      scroll.jumpTo(150); // moves the source; rebuilds nothing
+      await tester.pump();
+      final moved = tester.getRect(find.byKey(const ValueKey('a')));
+      expect(moved.top, built.top - 150, reason: 'the source really moved');
+
+      setter(() => alt = true); // replace source with destination → fly
+      Rect? first;
+      for (var i = 0; i < 6 && first == null; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        first = flightRect();
+      }
+      expect(first, isNotNull, reason: 'a flight started');
+      expect(first!.topLeft, offsetMoreOrLessEquals(moved.topLeft, epsilon: 0.5),
+          reason: 'take-off is from the scrolled position, not the built one');
+      expect(first.size, moved.size);
+
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
     // The flying copy is built in the Overlay, outside the subtree its holder
     // lives in. These pin SPEC §-1 "Inherited themes": what the holder inherits
     // travels with the copy, and nothing from any design system is inserted.

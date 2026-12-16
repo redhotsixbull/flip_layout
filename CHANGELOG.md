@@ -25,6 +25,12 @@ a design system for its users.
   whatever the app actually uses.
 - **A `flightShuttleBuilder`'s `context` now sees those themes too** — it used
   to be built above the wrapper and saw none of them.
+- **Fixed: a flight took off from where its source was last *built*, not from
+  where it was.** Holder rects were re-measured only on frames in which some
+  `MotionSharedId` rebuilt, so a tile that had since moved without rebuilding —
+  the grid was scrolled, a tab page slid in — flew from its old position. The
+  scope now re-measures after every frame while anything is registered (in a
+  post-frame callback, so an idle app does no extra work).
 - `lib/` imports only `package:flutter/widgets.dart`. No new runtime dependency,
   and the minimum SDK is unchanged.
 - **New: `test/design_system_neutral_test.dart`** — fails the suite if anything

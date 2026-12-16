@@ -246,8 +246,16 @@ class SharedElementController extends ChangeNotifier {
     _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scheduled = false;
+      if (_disposed) return;
       if (vsync is State && !(vsync as State).mounted) return;
       _process();
+      // Keep measuring after every frame for as long as anything is
+      // registered. A holder moves without rebuilding all the time — its
+      // scrollable scrolls, an ancestor slides or transforms — and the next
+      // hand-off has to fly from where the element *is*, not from where it
+      // was the last time it happened to build. A post-frame callback does not
+      // request a frame, so this costs nothing while the app is idle.
+      if (_holders.isNotEmpty) _schedule();
     });
   }
 

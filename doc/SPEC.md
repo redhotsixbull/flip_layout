@@ -11,6 +11,12 @@ Behavioral contract for the animations. Guarantees are pinned by
   between frames (the same element moved, or one element replaced another with
   the same id at a new location), a copy of the current child is flown in an
   `Overlay` from the previous rect to the new rect over `duration`/`curve`.
+- **Take-off rect.** A flight MUST start from the rect its source occupied in
+  the frame before the hand-off — including when the source reached that rect
+  without rebuilding (its scrollable scrolled, an ancestor slid or was
+  transformed). "Per frame" above is therefore an obligation, not a
+  description: every registered holder is re-measured after every frame, not
+  only on the frames in which some holder happens to build.
 - While an id is in flight, the real widget holding that id renders at opacity 0
   but keeps its layout box, so the flight lands on the correct destination rect.
 - The flight uses `Positioned.fromRect`, so a **size-flexible** child
