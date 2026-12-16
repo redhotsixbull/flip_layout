@@ -20,3 +20,9 @@ jobs:
         run: flutter analyze
       - name: Test
         run: flutter test
+      # The example is its own package: the root `flutter analyze` covers its
+      # code, but nothing ran its tests. A sibling repo's example test sat
+      # broken on `dev` for exactly that reason.
+      - name: Test example
+        working-directory: example
+        run: flutter test
